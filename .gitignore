@@ -1,0 +1,15 @@
+# Build output
+**/build/
+**/build_examples/
+
+# Local MuJoCo installation/link
+unitree_mujoco/simulate/mujoco
+
+# IDE and generated files
+.vscode/
+.cache/
+**/__pycache__/
+**/log/
+**/install/
+*.user
+*.swp
