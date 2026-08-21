@@ -24,6 +24,7 @@
 #include "param.h"
 #include "physics_joystick.h"
 #include "g1_high_level_bridge.h"
+#include "r1_high_level_bridge.h"
 
 #define MOTOR_SENSOR_NUM 3
 
@@ -295,7 +296,8 @@ public:
     R1Bridge(mjModel *model, mjData *data)
         : UnitreeSDK2BridgeBase(model, data),
           lowcmd(std::make_shared<unitree::robot::SubscriptionBase<unitree_hg::msg::dds_::LowCmd_>>("rt/lowcmd")),
-          lowstate(std::make_unique<R1LowStatePublisher>("rt/lowstate"))
+          lowstate(std::make_unique<R1LowStatePublisher>("rt/lowstate")),
+          highlevel_(std::make_unique<r1_high_level::Controller>(model))
     {
         if (num_motor_ != static_cast<int>(R1_JOINT_IDL.size()))
         {
@@ -306,6 +308,7 @@ public:
 
     void start() override
     {
+        highlevel_->Start();
         thread_ = std::make_shared<unitree::common::RecurrentThread>(
             "r1_bridge", UT_CPU_ID_NONE, 500, [this]() { run(); });
     }
@@ -327,6 +330,11 @@ private:
                                     command.kd() * (command.dq() - mj_data_->sensordata[i + num_motor_]);
             }
         }
+
+        // Match the course G1 simulator: high-level R1 commands take priority
+        // over an idle lowcmd stream and keep the robot upright by default.
+        highlevel_->UpdateFromSensors(mj_data_);
+        highlevel_->ApplyControl(mj_data_);
 
         if (!lowstate->trylock())
             return;
@@ -369,6 +377,7 @@ private:
 
     std::shared_ptr<unitree::robot::SubscriptionBase<unitree_hg::msg::dds_::LowCmd_>> lowcmd;
     std::unique_ptr<R1LowStatePublisher> lowstate;
+    std::unique_ptr<r1_high_level::Controller> highlevel_;
     unitree::common::RecurrentThreadPtr thread_;
 };
 

@@ -17,6 +17,8 @@
 #include "glfw_adapter.h"
 #undef private
 
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -102,44 +104,67 @@ namespace
 
   // control noise variables
   mjtNum *ctrlnoise = nullptr;
+  std::atomic<bool> r1_control_ready{false};
+  std::atomic<bool> r1_pose_message_printed{false};
 
   using Seconds = std::chrono::duration<double>;
 
-  // The stock G1 XML has no standing keyframe. MuJoCo therefore starts the
-  // free base/joints at their XML defaults and the robot immediately falls
-  // under gravity. Seed a physically meaningful upright pose before the
-  // bridge starts publishing commands. This is an initial-state convenience,
-  // not a get-up-from-the-floor controller.
-  void InitializeG1Pose(mjModel *model, mjData *data)
+  // Seed an upright pose before the DDS bridge starts controlling the robot.
+  void InitializeRobotPose(mjModel *model, mjData *data)
   {
-    if (!model || !data || param::config.robot != "g1" || model->nq < 36 || model->nv < 35) {
+    if (!model || !data) {
       return;
     }
 
-    // qpos[0..2] = free-base position, qpos[3..6] = quaternion.
-    data->qpos[0] = 0.0;
-    data->qpos[1] = 0.0;
-    data->qpos[2] = 0.85;
-    data->qpos[3] = 1.0;
-    data->qpos[4] = 0.0;
-    data->qpos[5] = 0.0;
-    data->qpos[6] = 0.0;
+    if (param::config.robot == "g1" && model->nq >= 36 && model->nv >= 35) {
+      data->qpos[0] = 0.0;
+      data->qpos[1] = 0.0;
+      data->qpos[2] = 0.85;
+      data->qpos[3] = 1.0;
+      data->qpos[4] = 0.0;
+      data->qpos[5] = 0.0;
+      data->qpos[6] = 0.0;
 
-    // G1 joint order in g1_29dof.xml:
-    // legs (12), waist (3), arms (14).
-    constexpr std::array<double, 29> kInitialJoints = {
-        -0.1, 0.0, 0.0, 0.3, -0.2, 0.0,
-        -0.1, 0.0, 0.0, 0.3, -0.2, 0.0,
-         0.0, 0.0, 0.0,
-         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-    for (int i = 0; i < static_cast<int>(kInitialJoints.size()); ++i) {
-      data->qpos[7 + i] = kInitialJoints[i];
+      constexpr std::array<double, 29> kInitialJoints = {
+          -0.1, 0.0, 0.0, 0.3, -0.2, 0.0,
+          -0.1, 0.0, 0.0, 0.3, -0.2, 0.0,
+           0.0, 0.0, 0.0,
+           0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+           0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      for (int i = 0; i < static_cast<int>(kInitialJoints.size()); ++i) {
+        data->qpos[7 + i] = kInitialJoints[i];
+      }
+      if (!r1_pose_message_printed.exchange(true)) {
+        std::cout << "Initialized G1 upright pose" << std::endl;
+      }
+    } else if (param::config.robot == "r1" && model->nu == r1_high_level::kNumMotors &&
+               model->nq >= 7 && model->nv >= 6) {
+      data->qpos[0] = 0.0;
+      data->qpos[1] = 0.0;
+      data->qpos[2] = r1_high_level::kStandHeight;
+      data->qpos[3] = 1.0;
+      data->qpos[4] = 0.0;
+      data->qpos[5] = 0.0;
+      data->qpos[6] = 0.0;
+
+      // The R1 head joints appear before the arm joints in qpos, so map each
+      // actuator to its joint instead of assuming qpos[7 + actuator_index].
+      for (int i = 0; i < r1_high_level::kNumMotors; ++i) {
+        const int joint_id = model->actuator_trnid[2 * i];
+        if (joint_id >= 0) {
+          data->qpos[model->jnt_qposadr[joint_id]] = r1_high_level::kStandPose[i];
+        }
+      }
+      if (!r1_pose_message_printed.exchange(true)) {
+        std::cout << "Initialized R1 26-DOF upright pose" << std::endl;
+      }
+    } else {
+      return;
     }
+
     mju_zero(data->qvel, model->nv);
     mju_zero(data->ctrl, model->nu);
     mj_forward(model, data);
-    std::cout << "Initialized G1 upright pose (stand keyframe)" << std::endl;
   }
 
   //---------------------------------------- plugin handling -----------------------------------------
@@ -392,7 +417,7 @@ namespace
 
           m = mnew;
           d = dnew;
-          InitializeG1Pose(m, d);
+          InitializeRobotPose(m, d);
           mj_forward(m, d);
 
           // allocate ctrlnoise
@@ -423,7 +448,7 @@ namespace
 
           m = mnew;
           d = dnew;
-          InitializeG1Pose(m, d);
+          InitializeRobotPose(m, d);
           mj_forward(m, d);
 
           // allocate ctrlnoise
@@ -501,6 +526,9 @@ namespace
               sim.speed_changed = false;
 
               // run single step, let next iteration deal with timing
+              if (param::config.robot == "r1" && !r1_control_ready.load()) {
+                InitializeRobotPose(m, d);
+              }
               mj_step(m, d);
               stepped = true;
             }
@@ -541,6 +569,9 @@ namespace
                   }
                 }
 
+                if (param::config.robot == "r1" && !r1_control_ready.load()) {
+                  InitializeRobotPose(m, d);
+                }
                 // call mj_step
                 mj_step(m, d);
                 stepped = true;
@@ -587,7 +618,7 @@ void PhysicsThread(mj::Simulate *sim, const char *filename)
     if (d)
     {
       sim->Load(m, d, filename);
-      InitializeG1Pose(m, d);
+      InitializeRobotPose(m, d);
       mj_forward(m, d);
 
       // allocate ctrlnoise
@@ -621,7 +652,7 @@ void *UnitreeSdk2BridgeThread(void *arg)
       std::cout << "Mujoco data is prepared" << std::endl;
       break;
     }
-    usleep(500000);
+    usleep(1000);
   }
 
   unitree::robot::ChannelFactory::Instance()->Init(param::config.domain_id, param::config.interface);
@@ -642,6 +673,9 @@ void *UnitreeSdk2BridgeThread(void *arg)
     interface = std::make_unique<Go2Bridge>(m, d);
   }
   interface->start();
+  if (param::config.robot == "r1") {
+    r1_control_ready.store(true);
+  }
   
   while (true)
   {
@@ -675,6 +709,7 @@ void user_key_cb(GLFWwindow* window, int key, int scancode, int act, int mods) {
     }
     if(key==GLFW_KEY_BACKSPACE) {
       mj_resetData(m, d);
+      InitializeRobotPose(m, d);
       mj_forward(m, d);
     }
   }
