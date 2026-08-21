@@ -105,6 +105,43 @@ namespace
 
   using Seconds = std::chrono::duration<double>;
 
+  // The stock G1 XML has no standing keyframe. MuJoCo therefore starts the
+  // free base/joints at their XML defaults and the robot immediately falls
+  // under gravity. Seed a physically meaningful upright pose before the
+  // bridge starts publishing commands. This is an initial-state convenience,
+  // not a get-up-from-the-floor controller.
+  void InitializeG1Pose(mjModel *model, mjData *data)
+  {
+    if (!model || !data || param::config.robot != "g1" || model->nq < 36 || model->nv < 35) {
+      return;
+    }
+
+    // qpos[0..2] = free-base position, qpos[3..6] = quaternion.
+    data->qpos[0] = 0.0;
+    data->qpos[1] = 0.0;
+    data->qpos[2] = 0.85;
+    data->qpos[3] = 1.0;
+    data->qpos[4] = 0.0;
+    data->qpos[5] = 0.0;
+    data->qpos[6] = 0.0;
+
+    // G1 joint order in g1_29dof.xml:
+    // legs (12), waist (3), arms (14).
+    constexpr std::array<double, 29> kInitialJoints = {
+        -0.1, 0.0, 0.0, 0.3, -0.2, 0.0,
+        -0.1, 0.0, 0.0, 0.3, -0.2, 0.0,
+         0.0, 0.0, 0.0,
+         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    for (int i = 0; i < static_cast<int>(kInitialJoints.size()); ++i) {
+      data->qpos[7 + i] = kInitialJoints[i];
+    }
+    mju_zero(data->qvel, model->nv);
+    mju_zero(data->ctrl, model->nu);
+    mj_forward(model, data);
+    std::cout << "Initialized G1 upright pose (stand keyframe)" << std::endl;
+  }
+
   //---------------------------------------- plugin handling -----------------------------------------
 
   // return the path to the directory containing the current executable
@@ -355,6 +392,7 @@ namespace
 
           m = mnew;
           d = dnew;
+          InitializeG1Pose(m, d);
           mj_forward(m, d);
 
           // allocate ctrlnoise
@@ -385,6 +423,7 @@ namespace
 
           m = mnew;
           d = dnew;
+          InitializeG1Pose(m, d);
           mj_forward(m, d);
 
           // allocate ctrlnoise
@@ -548,6 +587,7 @@ void PhysicsThread(mj::Simulate *sim, const char *filename)
     if (d)
     {
       sim->Load(m, d, filename);
+      InitializeG1Pose(m, d);
       mj_forward(m, d);
 
       // allocate ctrlnoise
@@ -594,7 +634,9 @@ void *UnitreeSdk2BridgeThread(void *arg)
   param::config.band_attached_link = 6 * body_id;
   
   std::unique_ptr<UnitreeSDK2BridgeBase> interface = nullptr;
-  if (m->nu > NUM_MOTOR_IDL_GO) {
+  if (param::config.robot == "r1") {
+    interface = std::make_unique<R1Bridge>(m, d);
+  } else if (m->nu > NUM_MOTOR_IDL_GO) {
     interface = std::make_unique<G1Bridge>(m, d);
   } else {
     interface = std::make_unique<Go2Bridge>(m, d);

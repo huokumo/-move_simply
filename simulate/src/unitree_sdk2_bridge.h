@@ -4,17 +4,36 @@
 
 #include <unitree/robot/channel/channel_publisher.hpp>
 #include <unitree/robot/channel/channel_subscriber.hpp>
+#include <unitree/dds_wrapper/common/Publisher.h>
+#include <unitree/dds_wrapper/common/Subscription.h>
+#include <unitree/dds_wrapper/common/crc.h>
 #include <unitree/dds_wrapper/robots/go2/go2.h>
 #include <unitree/dds_wrapper/robots/g1/g1.h>
 #include <unitree/idl/hg/BmsState_.hpp>
 #include <unitree/idl/hg/IMUState_.hpp>
+#include <unitree/idl/hg/SportModeState_.hpp>
+#include <unitree/idl/hg/LowCmd_.hpp>
+#include <unitree/idl/hg/LowState_.hpp>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
 #include <iostream>
 
 #include "param.h"
 #include "physics_joystick.h"
+#include "g1_high_level_bridge.h"
 
 #define MOTOR_SENSOR_NUM 3
+
+inline constexpr std::array<int, 26> R1_JOINT_IDL = {
+    0, 1, 2, 3, 4, 5,
+    6, 7, 8, 9, 10, 11,
+    12, 13,
+    15, 16, 17, 18, 19,
+    22, 23, 24, 25, 26,
+    29, 30};
 
 class UnitreeSDK2BridgeBase
 {
@@ -226,7 +245,7 @@ public:
             lowstate->unlockAndPublish();
         }
         // highstate
-        if(highstate->trylock()) {
+        if(publish_highstate() && highstate->trylock()) {
             if(frame_pos_adr_ >= 0) {
                 highstate->msg_.position()[0] = mj_data_->sensordata[frame_pos_adr_ + 0];
                 highstate->msg_.position()[1] = mj_data_->sensordata[frame_pos_adr_ + 1];
@@ -251,10 +270,107 @@ public:
     std::unique_ptr<LowState_t> lowstate;
     
 private:
+    virtual bool publish_highstate() const { return true; }
     unitree::common::RecurrentThreadPtr thread_;
 };
 
 using Go2Bridge = RobotBridge<unitree::robot::go2::subscription::LowCmd, unitree::robot::go2::publisher::LowState>;
+
+class R1LowStatePublisher : public unitree::robot::RealTimePublisher<unitree_hg::msg::dds_::LowState_>
+{
+public:
+    explicit R1LowStatePublisher(const std::string &topic)
+        : unitree::robot::RealTimePublisher<unitree_hg::msg::dds_::LowState_>(topic) {}
+
+protected:
+    void pre_communication() override
+    {
+        msg_.crc() = crc32_core(reinterpret_cast<uint32_t *>(&msg_), (sizeof(MsgType) >> 2) - 1);
+    }
+};
+
+class R1Bridge : public UnitreeSDK2BridgeBase
+{
+public:
+    R1Bridge(mjModel *model, mjData *data)
+        : UnitreeSDK2BridgeBase(model, data),
+          lowcmd(std::make_shared<unitree::robot::SubscriptionBase<unitree_hg::msg::dds_::LowCmd_>>("rt/lowcmd")),
+          lowstate(std::make_unique<R1LowStatePublisher>("rt/lowstate"))
+    {
+        if (num_motor_ != static_cast<int>(R1_JOINT_IDL.size()))
+        {
+            std::cerr << "R1 bridge requires 26 actuators, got " << num_motor_ << std::endl;
+            std::exit(EXIT_FAILURE);
+        }
+    }
+
+    void start() override
+    {
+        thread_ = std::make_shared<unitree::common::RecurrentThread>(
+            "r1_bridge", UT_CPU_ID_NONE, 500, [this]() { run(); });
+    }
+
+private:
+    void run()
+    {
+        if (!mj_data_)
+            return;
+
+        {
+            std::lock_guard<std::mutex> lock(lowcmd->mutex_);
+            const auto &commands = lowcmd->msg_.motor_cmd();
+            for (int i = 0; i < num_motor_; ++i)
+            {
+                const auto &command = commands[R1_JOINT_IDL[i]];
+                mj_data_->ctrl[i] = command.tau() +
+                                    command.kp() * (command.q() - mj_data_->sensordata[i]) +
+                                    command.kd() * (command.dq() - mj_data_->sensordata[i + num_motor_]);
+            }
+        }
+
+        if (!lowstate->trylock())
+            return;
+
+        auto &state = lowstate->msg_;
+        state.mode_machine() = 1;
+        state.mode_pr() = 0;
+        for (int i = 0; i < num_motor_; ++i)
+        {
+            auto &motor = state.motor_state()[R1_JOINT_IDL[i]];
+            motor.q() = mj_data_->sensordata[i];
+            motor.dq() = mj_data_->sensordata[i + num_motor_];
+            motor.tau_est() = mj_data_->sensordata[i + 2 * num_motor_];
+        }
+        if (imu_quat_adr_ >= 0)
+        {
+            for (int i = 0; i < 4; ++i)
+                state.imu_state().quaternion()[i] = mj_data_->sensordata[imu_quat_adr_ + i];
+            const double w = state.imu_state().quaternion()[0];
+            const double x = state.imu_state().quaternion()[1];
+            const double y = state.imu_state().quaternion()[2];
+            const double z = state.imu_state().quaternion()[3];
+            state.imu_state().rpy()[0] = std::atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y));
+            state.imu_state().rpy()[1] = std::asin(std::clamp(2 * (w * y - z * x), -1.0, 1.0));
+            state.imu_state().rpy()[2] = std::atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z));
+        }
+        if (imu_gyro_adr_ >= 0)
+        {
+            for (int i = 0; i < 3; ++i)
+                state.imu_state().gyroscope()[i] = mj_data_->sensordata[imu_gyro_adr_ + i];
+        }
+        if (imu_acc_adr_ >= 0)
+        {
+            for (int i = 0; i < 3; ++i)
+                state.imu_state().accelerometer()[i] = mj_data_->sensordata[imu_acc_adr_ + i];
+        }
+        state.tick() = static_cast<uint32_t>(std::llround(mj_data_->time / 1e-3));
+        lowstate->unlockAndPublish();
+    }
+
+    std::shared_ptr<unitree::robot::SubscriptionBase<unitree_hg::msg::dds_::LowCmd_>> lowcmd;
+    std::unique_ptr<R1LowStatePublisher> lowstate;
+    unitree::common::RecurrentThreadPtr thread_;
+};
 
 class G1Bridge : public RobotBridge<unitree::robot::g1::subscription::LowCmd, unitree::robot::g1::publisher::LowState>
 {
@@ -273,11 +389,26 @@ public:
         bmsstate->msg_.soc() = 100;
 
         secondary_imustate = std::make_unique<IMUState_t>("rt/secondary_imu");
+        highlevel_ = std::make_unique<g1_high_level::Controller>();
+        g1_sportstate = std::make_unique<unitree::robot::RealTimePublisher<unitree_hg::msg::dds_::SportModeState_>>("rt/sportmodestate");
+    }
+
+    void start() override
+    {
+        if (highlevel_) {
+            highlevel_->Start();
+        }
+        RobotBridge::start();
     }
 
     void run() override
     {
         RobotBridge::run();
+
+        if (highlevel_) {
+            highlevel_->UpdateFromSensors(mj_data_, num_motor_);
+            highlevel_->ApplyControl(mj_data_, num_motor_);
+        }
 
         // secondary IMU state
         if (secondary_imustate->trylock()) {
@@ -312,12 +443,27 @@ public:
             secondary_imustate->unlockAndPublish();
         }
 
+        if (g1_sportstate->trylock() && highlevel_) {
+            auto state = highlevel_->state();
+            std::lock_guard<std::mutex> lock(state->mutex);
+            g1_sportstate->msg_.fsm_id() = state->fsm_id;
+            g1_sportstate->msg_.fsm_mode() = state->fsm_mode;
+            g1_sportstate->msg_.task_id() = state->task_id;
+            g1_sportstate->msg_.task_time() = state->task_time;
+            g1_sportstate->unlockAndPublish();
+        }
+
         // In practice, bmsstate is sent at a low frequency; here it is sent with the main loop
         bmsstate->unlockAndPublish();
     }
+
+protected:
+    bool publish_highstate() const override { return false; }
 
     using BmsState_t = unitree::robot::RealTimePublisher<unitree_hg::msg::dds_::BmsState_>;
     using IMUState_t = unitree::robot::RealTimePublisher<unitree_hg::msg::dds_::IMUState_>;
     std::unique_ptr<BmsState_t> bmsstate;
     std::unique_ptr<IMUState_t> secondary_imustate;
+    std::unique_ptr<unitree::robot::RealTimePublisher<unitree_hg::msg::dds_::SportModeState_>> g1_sportstate;
+    std::unique_ptr<g1_high_level::Controller> highlevel_;
 };
