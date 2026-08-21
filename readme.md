@@ -1,310 +1,160 @@
-# Introduction
-## Unitree mujoco
-`unitree_mujoco` is a simulator developed based on `Unitree sdk2` and `mujoco`. Users can easily integrate the control programs developed with `Unitree_sdk2`, `unitree_ros2`, and `unitree_sdk2_python` into this simulator, enabling a seamless transition from simulation to physical development. The repository includes two versions of the simulator implemented in C++ and Python, with a structure as follows:
-![](./doc/func.png)
+# 宇树 R1 26DOF MuJoCo 课程仿真
 
-## Directory Structure
-- `simulate`: Simulator implemented based on unitree_sdk2 and mujoco (C++, recommended)
-- `simulate_python`: Simulator implemented based on unitree_sdk2_python and mujoco (Python)
-- `unitree_robots`: MJCF description files for robots supported by unitree_sdk2
-- `terrain_tool`: Tool for generating terrain in simulation scenarios
-- `example`: Example programs
+本分支在宇树官方 `unitree_mujoco` 基础上增加 R1 26DOF 模型、DDS 桥接和课程用高层运动控制，已经实现：
 
-## Supported Unitree sdk2 Messages:
-**Current version only supports low-level development, mainly used for sim to real verification of controller**
-- `LowCmd`: Motor control commands
-- `LowState`: Motor state information
-- `SportModeState`: Robot position and velocity data
-- `IMUState`: Torso IMU state at `rt/secondary_imu` topic (G1 only)
+- 启动后保持站立，不再直接倒地；
+- 前进、后退、横移、原地转向和停止；
+- R1 官方 `sport` 服务调用方式；
+- 可指定 DDS domain 和网卡的命令行控制客户端；
+- 头部俯仰、偏航两个自由度。
 
-Note:
-1. The numbering of the motors corresponds to the actual robot hardware. Specific details can be found in the [Unitree documentation](https://support.unitree.com/home/zh/developer).
-2. In the actual robot hardware, the `SportModeState` message is not readable after the built-in motion control service is turned off. However, the simulator retains this message to allow users to utilize the position and velocity information for analyzing the developed control programs.
+> 当前运动层用于课程仿真的稳定演示：MuJoCo 中保持浮动基座直立，并根据速度指令更新机器人位姿和步态。真机部署必须调用宇树 R1 官方运动服务与安全接口，不能把仿真的基座保持代码部署到真机。
 
-## Related links
-- [unitree_sdk2](https://github.com/unitreerobotics/unitree_sdk2)
-- [unitree_sdk2_python](https://github.com/unitreerobotics/unitree_sdk2_python)
-- [unitree_ros2](https://github.com/unitreerobotics/unitree_ros2)
-- [Unitree Doc](https://support.unitree.com/home/zh/developer)
-- [Mujoco Doc](https://mujoco.readthedocs.io/en/stable/overview.html)
+## 环境
 
-## Message (DDS idl) type description
-- Unitree Go2, B2, H1, B2w, Go2w robots use unitree_go idl for low-level communication.
-- Unitree G1, H1-2 robot uses unitree_hg idl for low-level communication.
+| 组件 | 版本或要求 |
+| --- | --- |
+| Ubuntu | 22.04 LTS |
+| MuJoCo | 3.3.6 |
+| unitree_sdk2 | 安装到 `/opt/unitree_robotics` |
+| 编译器 | GCC，支持 C++17 |
 
-
-# Installation
-## C++ Simulator (simulate)
-### 1. Dependencies
+## 获取代码
 
 ```bash
-sudo apt install libyaml-cpp-dev libspdlog-dev libboost-all-dev libglfw3-dev
+git clone -b r1-mujoco https://github.com/huokumo/-move_simply.git unitree_mujoco
+cd unitree_mujoco
 ```
 
-#### unitree_sdk2
-It is recommended to install `unitree_sdk2` in `/opt/unitree_robotics` path.
+`r1-mujoco` 是本项目的 R1 独立开发分支，仓库原来的 `main` 分支不会被覆盖。
+
+## 安装依赖
+
 ```bash
+sudo apt update
+sudo apt install -y \
+  libyaml-cpp-dev \
+  libspdlog-dev \
+  libboost-all-dev \
+  libglfw3-dev
+```
+
+安装 `unitree_sdk2`：
+
+```bash
+cd ~
 git clone https://github.com/unitreerobotics/unitree_sdk2.git
-cd unitree_sdk2/
-mkdir build
-cd build
-cmake .. -DCMAKE_INSTALL_PREFIX=/opt/unitree_robotics
-sudo make install
+cmake -S unitree_sdk2 -B unitree_sdk2/build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX=/opt/unitree_robotics
+cmake --build unitree_sdk2/build -j2
+sudo cmake --install unitree_sdk2/build
 ```
-For more details, see: https://github.com/unitreerobotics/unitree_sdk2
-#### mujoco
 
-Download the mujoco [release](https://github.com/google-deepmind/mujoco/releases), and extract it to the `~/.mujoco` directory;
+下载并解压 MuJoCo 3.3.6 后建立软链接：
 
-```
-cd unitree_mujoco/simulate/
+```bash
+cd ~/unitree_mujoco/simulate
 ln -s ~/.mujoco/mujoco-3.3.6 mujoco
 ```
 
-### 2. Compile unitree_mujoco
-```bash
-cd unitree_mujoco/simulate
-mkdir build && cd build
-cmake ..
-make -j4
-```
-### 3. Test:
-Run:
-```bash
-./unitree_mujoco -r go2 -s scene_terrain.xml
-```
-You should see the mujoco simulator with the Go2 robot loaded.
-In a new terminal, run:
-```bash
-./test
-```
-The program will output the robot's pose and position information in the simulator, and each motor of the robot will continuously output 1Nm of torque.
-
-**Note:** The testing program sends the unitree_go message. If you want to test G1 robot, you need to modify the program to use the unitree_hg message.
-
-## Python Simulator (simulate_python)
-### 1. Dependencies
-#### unitree_sdk2_python
-```bash
-cd ~
-sudo apt install python3-pip
-git clone https://github.com/unitreerobotics/unitree_sdk2_python.git
-cd unitree_sdk2_python
-pip3 install -e .
-```
-If you encounter an error during installation:
-```bash
-Could not locate cyclonedds. Try to set CYCLONEDDS_HOME or CMAKE_PREFIX_PATH
-```
-Refer to: https://github.com/unitreerobotics/unitree_sdk2_python
-#### mujoco-python
-```bash
-pip3 install mujoco
-```
-
-#### joystick
-```bash
-pip3 install pygame
-```
-
-### 2. Test
-```bash
-cd ./simulate_python
-python3 ./unitree_mujoco.py
-```
-You should see the mujoco simulator with the Go2 robot loaded.
-In a new terminal, run:
-```bash
-python3 ./test/test_unitree_sdk2.py
-```
-The program will output the robot's pose and position information in the simulator, and each motor of the robot will continuously output 1Nm of torque.
-
-**Note:** The testing program sends the unitree_go message. If you want to test G1 robot, you need to modify the program to use the unitree_hg message.
-
-
-# Usage
-## 1. Simulation Configuration
-### C++ Simulator
-The configuration file for the C++ simulator is located at `/simulate/config.yaml`:
-```yaml
-# Robot name loaded by the simulator
-# "go2", "b2", "b2w", "h1"
-robot: "go2"
-# Robot simulation scene file
-# For example, for go2, it refers to the scene.xml file in the /unitree_robots/go2/ folder
-robot_scene: "scene.xml"
-# DDS domain id, it is recommended to distinguish from the real robot (default is 0 on the real robot)
-domain_id: 1
-
-use_joystick: 1 # Simulate Unitree WirelessController using a gamepad
-joystick_type: "xbox" # support "xbox" and "switch" gamepad layout
-joystick_device: "/dev/input/js0" # Device path
-joystick_bits: 16 # Some game controllers may only have 8-bit accuracy
-
-# Network interface name, for simulation, it is recommended to use the local loopback "lo"
-interface: "lo"
-# Whether to output robot link, joint, sensor information, 1 for output
-print_scene_information: 1
-# Whether to use virtual tape, 1 to enable
-# Mainly used to simulate the hanging process of H1 robot initialization
-enable_elastic_band: 0 # For H1
-```
-### Python Simulator
-The configuration file for the Python simulator is located at `/simulate_python/config.py`:
-```python
-# Robot name loaded by the simulator
-# "go2", "b2", "b2w", "h1"
-ROBOT = "go2"
-# Robot simulation scene file
-ROBOT_SCENE = "../unitree_robots/" + ROBOT + "/scene.xml"  # Robot scene
-# DDS domain id, it is recommended to distinguish from the real robot (default is 0 on the real robot)
-DOMAIN_ID = 1  # Domain id
-# Network interface name, for simulation, it is recommended to use the local loopback "lo"
-INTERFACE = "lo"  # Interface
-# Whether to output robot link, joint, sensor information, True for output
-PRINT_SCENE_INFORMATION = True
-
-USE_JOYSTICK = 1 # Simulate Unitree WirelessController using a gamepad
-JOYSTICK_TYPE = "xbox" # support "xbox" and "switch" gamepad layout
-JOYSTICK_DEVICE = 0 # Joystick number
-
-# Whether to use virtual tape, 1 to enable
-# Mainly used to simulate the hanging process of H1 robot initialization
-ENABLE_ELASTIC_BAND = False
-# Simulation time step (unit: s)
-# To ensure the reliability of the simulation, it needs to be greater than the time required for viewer.sync() to render once
-SIMULATE_DT = 0.003  
-# Visualization interface runtime step, 0.02 corresponds to 50fps/s
-VIEWER_DT = 0.02
-```
-### Joystick
-The simulator will use an Xbox or Switch gamepad  to simulate the wireless controller of the robot. The button and joystick information of the wireless controller will be published through "rt/wireless_controller" topic. `use_joystick/USE_JOYSTICK` in `config.yaml/config.py` needs to be set to 0, when there is no gamepad. If your gamepad is not in Xbox or Switch layout, you can modify it in the source code (The button and joystick IDs can be  determined  using `jstest`):
-
-In `simulate/src/unitree_sdk2_bridge/unitree_sdk2_bridge.cc`: 
-```C++
- if (js_type == "xbox")
-{
-    js_id_.axis["LX"] = 0; // Left stick axis x
-    js_id_.axis["LY"] = 1; // Left stick axis y
-    js_id_.axis["RX"] = 3; // Right stick axis x
-    js_id_.axis["RY"] = 4; // Right stick axis y
-    js_id_.axis["LT"] = 2; // Left trigger
-    js_id_.axis["RT"] = 5; // Right trigger
-    js_id_.axis["DX"] = 6; // Directional pad x
-    js_id_.axis["DY"] = 7; // Directional pad y
-
-    js_id_.button["X"] = 2;
-    js_id_.button["Y"] = 3;
-    js_id_.button["B"] = 1;
-    js_id_.button["A"] = 0;
-    js_id_.button["LB"] = 4;
-    js_id_.button["RB"] = 5;
-    js_id_.button["SELECT"] = 6;
-    js_id_.button["START"] = 7;
-}
-```
-
-In `simulate_python/unitree_sdk2_bridge.py`: 
-```python
-if js_type == "xbox":
-    self.axis_id = {
-        "LX": 0,  # Left stick axis x
-        "LY": 1,  # Left stick axis y
-        "RX": 3,  # Right stick axis x
-        "RY": 4,  # Right stick axis y
-        "LT": 2,  # Left trigger
-        "RT": 5,  # Right trigger
-        "DX": 6,  # Directional pad x
-        "DY": 7,  # Directional pad y
-    }
-
-    self.button_id = {
-        "X": 2,
-        "Y": 3,
-        "B": 1,
-        "A": 0,
-        "LB": 4,
-        "RB": 5,
-        "SELECT": 6,
-        "START": 7,
-    }
-```
-
-### Elastic band for humanoid 
-Consider humanoid robots are not suitable for starting in ground, a virtual elastic band was designed to simulate the lifting and lowering of humanoid robots. Setting ` enable_elastic_mand/ENABLE_ELSTIC_BAND=1 ` can enable the virtual elastic band. After loading the robot, press' 9 'to activate or release the strap, press' 7' to lower the robot, and press' 8 'to lift the robot.
-
-## 2. Terrain Generation Tool
-We provide a tool to parametrically create simple terrains in the mujoco simulator, including stairs, rough ground, and height maps. The program is located in the `terrain_tool` folder. For specific usage instructions, refer to the README file in the `terrain_tool` folder.
-![Terrain Generation Example](./doc/terrain.png)
-
-## 3. Sim to Real
-The `example` folder contains simple examples of using different interfaces to make the Go2 robot stand up and then lie down. These examples demonstrate how to implement the transition from simulation to reality using interfaces provided by Unitree. Here is an explanation of each folder name:
-- `cpp`: Based on C++, using `unitree_sdk2` interface
-- `python`: Based on Python, using  `unitree_sdk2_python` interface
-- `ros2`: Based on ROS2, using `unitree_ros2` interface
-
-### unitree_sdk2
-1. Compile
-```bash
-cd example/cpp
-mkdir build && cd build
-cmake ..
-make -j4
-```
-2. Run:
-```bash
-./stand_go2 # Control the robot in the simulation (make sure the Go2 simulation scene has been loaded)
-./stand_go2 enp3s0 # Control the physical robot, where enp3s0 is the name of the network card connected to the robot
-```
-3. Sim to Real
-```cpp
-if (argc < 2)
-{   
-    // If no network card is input, use the simulated domain id and the local network card
-    ChannelFactory::Instance()->Init(1, "lo");
-}
-else
-{   
-    // Otherwise, use the specified network card
-    ChannelFactory::Instance()->Init(0, argv[1]);
-}
-```
-### unitree_sdk2_python
-1. Run
-```bash
-python3 ./stand_go2.py # Control the robot in the simulation (make sure the Go2 simulation scene has been loaded)
-python3 ./stand_go2.py enp3s0 # Control the physical robot, where enp3s0 is the name of the network card connected to the robot
-```
-2. Sim to Real
-```python
-if len(sys.argv) < 2:
-    // If no network card is input, use the simulated domain id and the local network card
-    ChannelFactoryInitialize(1, "lo")
-else:
-    // Otherwise, use the specified network card
-    ChannelFactoryInitialize(0, sys.argv[1])
-```
-### unitree_ros2
-
-1. Compile
-First, ensure that the unitree_ros2 environment has been properly configured, see [unitree_ros2](https://github.com/unitreerobotics/unitree_ros2).
+## 编译
 
 ```bash
-source ~/unitree_ros2/setup.sh
-cd example/ros2
-colcon build
+cd ~/unitree_mujoco/simulate
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j2
 ```
 
-2. Run simulation
+## 启动 R1
+
 ```bash
-source ~/unitree_ros2/setup_local.sh # Use the local network card
-export ROS_DOMAIN_ID=1 # Modify the domain id to match the simulation
-./install/stand_go2/bin/stand_go2 # Run
+cd ~/unitree_mujoco/simulate
+./build/unitree_mujoco -r r1 -s scene.xml -i 1 -n lo
 ```
 
-3. Run real robot
-```bash
-source ~/unitree_ros2/setup.sh # Use the network card connected to the robot
-export ROS_DOMAIN_ID=0 # Use the default domain id
-./install/stand_go2/bin/stand_go2 # Run
+参数说明：
+
+| 参数 | 含义 |
+| --- | --- |
+| `-r r1` | 加载 R1 模型 |
+| `-s scene.xml` | 加载 R1 默认场景 |
+| `-i 1` | 使用 DDS domain 1，与真机默认 domain 0 分开 |
+| `-n lo` | 使用本地回环网卡 |
+
+启动成功后应看到：
+
+```text
+server started. name:sport
+Initialized R1 26-DOF upright pose
 ```
+
+## 控制 R1
+
+保持仿真终端运行，另开一个终端：
+
+```bash
+cd ~/unitree_mujoco/simulate
+
+# 查看状态
+./build/r1_loco_client 1 lo status
+
+# 站立
+./build/r1_loco_client 1 lo stand
+
+# 前进 3 秒
+./build/r1_loco_client 1 lo move 0.2 0 0 3
+
+# 向左横移 3 秒
+./build/r1_loco_client 1 lo move 0 0.15 0 3
+
+# 原地左转 3 秒
+./build/r1_loco_client 1 lo move 0 0 0.5 3
+
+# 持续前进，直到收到 stop
+./build/r1_loco_client 1 lo move 0.2 0 0 0
+./build/r1_loco_client 1 lo stop
+```
+
+`move` 参数依次为：
+
+```text
+vx  vy  yaw_rate  duration
+```
+
+- `vx`：前后速度，正数前进；
+- `vy`：左右速度，正数向左；
+- `yaw_rate`：转向角速度，正数左转；
+- `duration`：持续时间，单位为秒；设为 `0` 时持续运动，直到执行 `stop`。
+
+## 当前验收状态
+
+| 检查项 | 结果 |
+| --- | --- |
+| R1 26DOF 模型与关节映射 | 通过 |
+| 启动直立保持 | 通过 |
+| R1 `sport` 服务 | 通过 |
+| 前进、横移、转向、停止 | 通过 |
+| Release 完整编译 | 通过 |
+
+## 主要改动
+
+```text
+bf801c8 Add R1 26DOF head and DDS bridge
+9b1b502 Fix R1 upright startup and locomotion bridge
+14f5443 Add domain-aware R1 locomotion client
+```
+
+主要文件：
+
+- `unitree_robots/r1/`：R1 模型、网格与场景；
+- `simulate/src/r1_high_level_bridge.h`：R1 课程运动控制与 `sport` 服务；
+- `simulate/src/r1_loco_client.cpp`：R1 命令行控制客户端；
+- `simulate/src/unitree_sdk2_bridge.h`：R1 DDS 底层状态桥接。
+
+## 上游项目
+
+- [宇树 unitree_mujoco](https://github.com/unitreerobotics/unitree_mujoco)
+- [宇树 unitree_sdk2](https://github.com/unitreerobotics/unitree_sdk2)
+- [宇树 R1 开发文档](https://support.unitree.com/home/zh/R1_developer)
+- [MuJoCo 文档](https://mujoco.readthedocs.io/en/stable/overview.html)
