@@ -43,5 +43,6 @@ link_libraries(
 )
 
 add_executable(unitree_mujoco ${SIM_SRC} src/main.cc)
+add_executable(r1_loco_client src/r1_loco_client.cpp)
 
 add_executable(jstest src/joystick/jstest.cc src/joystick/joystick.cc)
