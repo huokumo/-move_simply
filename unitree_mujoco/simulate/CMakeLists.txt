@@ -9,13 +9,14 @@ else()
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++17 -O3 -DNDEBUG -fPIC")
 endif()
 
-list(APPEND CMAKE_PREFIX_PATH "/opt/unitree_robotics/lib/cmake")
-find_package(unitree_sdk2 REQUIRED)
+set(UNITREE_SDK_PREFIX "/opt/unitree_robotics")
+set(unitree_sdk2_DIR "${UNITREE_SDK_PREFIX}/lib/cmake/unitree_sdk2"
+    CACHE PATH "Path to the Unitree SDK2 CMake package" FORCE)
+find_package(unitree_sdk2 CONFIG REQUIRED)
 find_package(Boost REQUIRED COMPONENTS program_options)
 
 
 include_directories(
-  /usr/local/include/iceoryx/v2.0.2
   mujoco/include
   mujoco/simulate
   src/lodepng
@@ -43,5 +44,9 @@ link_libraries(
 )
 
 add_executable(unitree_mujoco ${SIM_SRC} src/main.cc)
+set_target_properties(unitree_mujoco PROPERTIES
+  BUILD_RPATH "${UNITREE_SDK_PREFIX}/lib"
+  INSTALL_RPATH "${UNITREE_SDK_PREFIX}/lib"
+)
 
 add_executable(jstest src/joystick/jstest.cc src/joystick/joystick.cc)

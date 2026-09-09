@@ -26,10 +26,29 @@ target_include_directories(ddscxx INTERFACE
         $<INSTALL_INTERFACE:include>
         $<INSTALL_INTERFACE:include/ddscxx>)
 
-## Install targets
-file(GLOB DDS_LIBRARIES "${CMAKE_CURRENT_LIST_DIR}/lib/${CMAKE_SYSTEM_PROCESSOR}/*")
+## Install the real ELF files and recreate their SONAME links at install time.
+## This also works when a Windows checkout or ZIP has flattened Git symlinks.
+set(DDS_LIBRARY_DIR "${CMAKE_CURRENT_LIST_DIR}/lib/${CMAKE_SYSTEM_PROCESSOR}")
+install(FILES
+    "${DDS_LIBRARY_DIR}/libddsc.so"
+    "${DDS_LIBRARY_DIR}/libddscxx.so"
+    DESTINATION ${CMAKE_INSTALL_LIBDIR})
 
-install(FILES ${DDS_LIBRARIES} DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(CODE "
+    file(REMOVE
+        \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/libddsc.so.0\"
+        \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/libddscxx.so.0\")
+    execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink
+        libddsc.so
+        \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/libddsc.so.0\"
+        RESULT_VARIABLE DDSC_LINK_RESULT)
+    execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink
+        libddscxx.so
+        \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/libddscxx.so.0\"
+        RESULT_VARIABLE DDSCXX_LINK_RESULT)
+    if(NOT DDSC_LINK_RESULT EQUAL 0 OR NOT DDSCXX_LINK_RESULT EQUAL 0)
+        message(FATAL_ERROR \"Failed to create CycloneDDS SONAME links\")
+    endif()")
 
 install(DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/include/
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
