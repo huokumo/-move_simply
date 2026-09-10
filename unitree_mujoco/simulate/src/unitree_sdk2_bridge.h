@@ -6,6 +6,7 @@
 #include <unitree/robot/channel/channel_subscriber.hpp>
 #include <unitree/dds_wrapper/robots/go2/go2.h>
 #include <unitree/dds_wrapper/robots/g1/g1.h>
+#include <unitree/idl/hg/BmsState_.hpp>
 #include <unitree/idl/hg/IMUState_.hpp>
 #include <unitree/idl/hg/SportModeState_.hpp>
 
@@ -271,6 +272,9 @@ public:
             }
         }
 
+        bmsstate = std::make_unique<BmsState_t>("rt/lf/bmsstate");
+        bmsstate->msg_.soc() = 100;
+
         secondary_imustate = std::make_unique<IMUState_t>("rt/secondary_imu");
         highlevel_ = std::make_unique<g1_high_level::Controller>();
         g1_sportstate = std::make_unique<unitree::robot::RealTimePublisher<unitree_hg::msg::dds_::SportModeState_>>("rt/sportmodestate");
@@ -336,12 +340,16 @@ public:
             g1_sportstate->unlockAndPublish();
         }
 
+        // In practice, bmsstate is sent at a low frequency; here it is sent with the main loop
+        bmsstate->unlockAndPublish();
     }
 
 protected:
     bool publish_highstate() const override { return false; }
 
+    using BmsState_t = unitree::robot::RealTimePublisher<unitree_hg::msg::dds_::BmsState_>;
     using IMUState_t = unitree::robot::RealTimePublisher<unitree_hg::msg::dds_::IMUState_>;
+    std::unique_ptr<BmsState_t> bmsstate;
     std::unique_ptr<IMUState_t> secondary_imustate;
     std::unique_ptr<unitree::robot::RealTimePublisher<unitree_hg::msg::dds_::SportModeState_>> g1_sportstate;
     std::unique_ptr<g1_high_level::Controller> highlevel_;

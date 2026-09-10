@@ -47,6 +47,7 @@ add_executable(unitree_mujoco ${SIM_SRC} src/main.cc)
 set_target_properties(unitree_mujoco PROPERTIES
   BUILD_RPATH "${UNITREE_SDK_PREFIX}/lib"
   INSTALL_RPATH "${UNITREE_SDK_PREFIX}/lib"
+  LINK_FLAGS "-Wl,--disable-new-dtags"
 )
 
 add_executable(jstest src/joystick/jstest.cc src/joystick/joystick.cc)
