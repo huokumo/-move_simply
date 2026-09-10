@@ -48,6 +48,7 @@ add_executable(r1_loco_client src/r1_loco_client.cpp)
 set_target_properties(unitree_mujoco r1_loco_client PROPERTIES
   BUILD_RPATH "${UNITREE_SDK_PREFIX}/lib"
   INSTALL_RPATH "${UNITREE_SDK_PREFIX}/lib"
+  LINK_FLAGS "-Wl,--disable-new-dtags"
 )
 
 add_executable(jstest src/joystick/jstest.cc src/joystick/joystick.cc)
