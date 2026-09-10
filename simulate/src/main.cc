@@ -104,6 +104,7 @@ namespace
 
   // control noise variables
   mjtNum *ctrlnoise = nullptr;
+  std::atomic<bool> simulation_ready{false};
   std::atomic<bool> r1_control_ready{false};
   std::atomic<bool> r1_pose_message_printed{false};
 
@@ -608,6 +609,8 @@ namespace
 
 void PhysicsThread(mj::Simulate *sim, const char *filename)
 {
+  simulation_ready.store(false, std::memory_order_relaxed);
+
   // request loadmodel if file given (otherwise drag-and-drop)
   if (filename != nullptr)
   {
@@ -625,6 +628,7 @@ void PhysicsThread(mj::Simulate *sim, const char *filename)
       free(ctrlnoise);
       ctrlnoise = static_cast<mjtNum *>(malloc(sizeof(mjtNum) * m->nu));
       mju_zero(ctrlnoise, m->nu);
+      simulation_ready.store(true, std::memory_order_release);
     }
     else
     {
@@ -644,16 +648,13 @@ void PhysicsThread(mj::Simulate *sim, const char *filename)
 
 void *UnitreeSdk2BridgeThread(void *arg)
 {
-  // Wait for mujoco data
-  while (true)
-  {
-    if (d)
-    {
-      std::cout << "Mujoco data is prepared" << std::endl;
-      break;
-    }
-    usleep(1000);
+  // Publishing DDS topics while Simulate is still adopting the model can
+  // corrupt allocator state. Wait for the complete initialization sequence.
+  while (!simulation_ready.load(std::memory_order_acquire)) {
+    usleep(10000);
   }
+
+  std::cout << "Mujoco data is prepared" << std::endl;
 
   unitree::robot::ChannelFactory::Instance()->Init(param::config.domain_id, param::config.interface);
 
